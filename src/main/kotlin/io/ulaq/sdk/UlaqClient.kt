@@ -1,0 +1,475 @@
+package io.ulaq.sdk
+
+import android.content.Context
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.IOException
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ThreadLocalRandom
+import java.util.concurrent.TimeUnit
+
+/// Native signed HTTP client for device hello and notification receipts.
+///
+/// Requests failing due to network issues, 408, 429, or 5xx are persisted to a disk
+/// queue and retried with jittered backoff for up to 48 hours. Other 4xx answers are final.
+object UlaqClient {
+  const val STATUS_DELIVERED = 1
+  const val STATUS_OPENED = 2
+
+  private val nidPattern = Regex("^[A-Za-z0-9_-]{1,128}$")
+  private val retryDelaysSeconds = longArrayOf(30, 120, 600, 1800, 3600)
+
+  private class HttpFailure(
+    val code: Int,
+    message: String,
+    val retryAfterSeconds: Long? = null,
+  ) : IOException(message)
+
+  private val executor = Executors.newSingleThreadScheduledExecutor()
+  private val scheduledKeys = ConcurrentHashMap.newKeySet<String>()
+
+  /// Touched only on [executor].
+  private var attempt = 0
+  private var retryScheduled = false
+  private var inFlightHelloHash: String? = null
+
+  private fun itemKey(item: UlaqPending): String =
+    if (item.kind == UlaqPending.KIND_HELLO) "hello" else "r:${item.nid}:${item.status}"
+
+  /// Configures the SDK, persists credentials, collects native device metadata,
+  /// and posts an initial device hello. Returns the stable lowercase install [clientId].
+  fun init(
+    context: Context,
+    projectId: String,
+    statsKey: String,
+    isTestDevice: Boolean = false,
+    userId: String? = null,
+    enableLogs: Boolean = false,
+    token: String? = null,
+    locale: String? = null,
+    isEmulator: Boolean? = null,
+    debugMode: Boolean? = null,
+    appVersionCode: String? = null,
+    osVersion: String? = null,
+    appVersion: String? = null,
+    brand: String? = null,
+    model: String? = null,
+  ): String {
+    val pid = projectId.trim()
+    val key = statsKey.trim()
+    require(pid.isNotEmpty() && key.isNotEmpty()) { "projectId and statsKey required" }
+
+    val app = context.applicationContext
+    UlaqConfig.save(app, pid, key)
+    UlaqConfig.setTestDevice(app, isTestDevice)
+    if (!userId.isNullOrBlank()) {
+      UlaqConfig.setUserId(app, userId)
+    }
+    UlaqConfig.setEnableLogs(app, enableLogs)
+    val clientId = UlaqConfig.resolveClientId(app)
+    UlaqLog.d("init saved projectId=$pid clientId=$clientId isTestDevice=$isTestDevice")
+    hello(
+      context = app,
+      token = token,
+      locale = locale,
+      isEmulator = isEmulator,
+      debugMode = debugMode,
+      isTestDevice = isTestDevice,
+      userId = userId,
+      appVersionCode = appVersionCode,
+      osVersion = osVersion,
+      appVersion = appVersion,
+      brand = brand,
+      model = model,
+    )
+    return clientId
+  }
+
+  /// Associates this install with [userId] and immediately syncs `/hi`.
+  fun identify(context: Context, userId: String) {
+    val trimmed = userId.trim()
+    require(trimmed.isNotEmpty() && trimmed.length <= 128) {
+      "userId must be 1..128 non-blank characters"
+    }
+    val app = context.applicationContext
+    UlaqConfig.setUserId(app, trimmed)
+    if (UlaqConfig.isReady(app)) {
+      hello(context = app, userId = trimmed)
+    }
+  }
+
+  /// Unlinks the current userId (call on app sign-out) and immediately syncs
+  /// `/hi` with `"userId": ""` so personal pushes stop targeting this device.
+  fun logout(context: Context) {
+    val app = context.applicationContext
+    UlaqConfig.clearUserId(app)
+    if (UlaqConfig.isReady(app)) {
+      hello(context = app)
+    }
+  }
+
+  /// Returns the currently bound userId, or null when logged out.
+  fun getUserId(context: Context): String? = UlaqConfig.userId(context.applicationContext)
+
+  /// Updates the QA/test device flag and immediately syncs `/hi` if initialized.
+  fun setTestDevice(context: Context, enabled: Boolean) {
+    val app = context.applicationContext
+    UlaqConfig.setTestDevice(app, enabled)
+    if (UlaqConfig.isReady(app)) {
+      hello(context = app, isTestDevice = enabled)
+    }
+  }
+
+  /// True when this install is marked as a QA/test device.
+  fun isTestDevice(context: Context): Boolean = UlaqConfig.isTestDevice(context.applicationContext)
+
+  /// Returns the stable lowercase install identifier.
+  fun getClientId(context: Context): String = UlaqConfig.resolveClientId(context.applicationContext)
+
+  /// True after [init] has persisted project credentials.
+  fun isInitialized(context: Context): Boolean = UlaqConfig.isReady(context.applicationContext)
+
+  /// Restores native diagnostic log setting from persisted preferences.
+  fun syncLogging(context: Context) = UlaqConfig.syncLogging(context.applicationContext)
+
+  /// True when non-error SDK diagnostic logs are enabled.
+  fun isLogsEnabled(context: Context): Boolean = UlaqConfig.isLogsEnabled(context.applicationContext)
+
+  /// Posts device hello. Missing metadata fields are collected natively from Android OS.
+  fun hello(
+    context: Context,
+    token: String? = null,
+    locale: String? = null,
+    isEmulator: Boolean? = null,
+    debugMode: Boolean? = null,
+    isTestDevice: Boolean? = null,
+    userId: String? = null,
+    appVersionCode: String? = null,
+    osVersion: String? = null,
+    appVersion: String? = null,
+    brand: String? = null,
+    model: String? = null,
+  ) {
+    val app = context.applicationContext
+    if (!UlaqConfig.isReady(app)) {
+      UlaqLog.w("hello skip: config not ready")
+      return
+    }
+
+    if (isTestDevice != null) {
+      UlaqConfig.setTestDevice(app, isTestDevice)
+    }
+    if (!userId.isNullOrBlank()) {
+      UlaqConfig.setUserId(app, userId)
+    }
+
+    val native = UlaqConfig.collectNativeDeviceFields(app)
+    UlaqConfig.saveDeviceFields(
+      app,
+      UlaqDeviceFields(
+        isEmulator = isEmulator ?: native.isEmulator,
+        debugMode = debugMode ?: native.debugMode,
+        appVersionCode = appVersionCode?.trim()?.takeIf { it.isNotEmpty() } ?: native.appVersionCode,
+        osVersion = osVersion?.trim()?.takeIf { it.isNotEmpty() } ?: native.osVersion,
+        appVersion = appVersion?.trim()?.takeIf { it.isNotEmpty() } ?: native.appVersion,
+        brand = brand?.trim()?.takeIf { it.isNotEmpty() } ?: native.brand,
+        model = model?.trim()?.takeIf { it.isNotEmpty() } ?: native.model,
+      ),
+    )
+
+    val item = UlaqPending(
+      kind = UlaqPending.KIND_HELLO,
+      token = token?.trim()?.takeIf { it.isNotEmpty() },
+      locale = locale?.trim()?.takeIf { it.isNotEmpty() },
+    )
+    submit(app, item)
+  }
+
+  /// Sends everything waiting in the retry queue.
+  fun flushPending(context: Context) {
+    val app = context.applicationContext
+    executor.execute { flush(app) }
+  }
+
+  /// Posts one receipt when [nid] is valid. [onDone] always fires once.
+  fun receipt(context: Context, nid: String, status: Int, onDone: (() -> Unit)? = null) {
+    val trimmed = nid.trim()
+
+    if (!nidPattern.matches(trimmed) || (status != STATUS_DELIVERED && status != STATUS_OPENED)) {
+      UlaqLog.w("receipt skip: nid='$trimmed' status=$status")
+      onDone?.invoke()
+      return
+    }
+
+    val item = UlaqPending(UlaqPending.KIND_RECEIPT, nid = trimmed, status = status)
+    val app = context.applicationContext
+
+    if (!UlaqConfig.isReady(app)) {
+      UlaqLog.w("receipt queued: config not ready nid=$trimmed")
+      UlaqConfig.enqueuePending(app, item)
+      onDone?.invoke()
+      return
+    }
+
+    submit(app, item, onDone)
+  }
+
+  /// Delivered receipt from FCM data map when `nid` is set.
+  fun receiptFromData(
+    context: Context,
+    data: Map<String, String>,
+    status: Int,
+    onDone: (() -> Unit)? = null,
+  ) {
+    val nid = data["nid"].orEmpty()
+    UlaqLog.d("receiptFromData nid=$nid status=$status keys=${data.keys}")
+    receipt(context, nid, status, onDone)
+  }
+
+  private fun helloFingerprint(context: Context, item: UlaqPending): String? {
+    val projectId = UlaqConfig.projectId(context) ?: return null
+    val clientId = UlaqConfig.resolveClientId(context)
+    val fields = UlaqConfig.deviceFields(context)
+    val locale = item.locale ?: Locale.getDefault().toString()
+    val canonical = listOf(
+      projectId,
+      clientId,
+      item.token.orEmpty(),
+      locale,
+      if (fields.isEmulator) "1" else "0",
+      if (fields.debugMode) "1" else "0",
+      if (UlaqConfig.isTestDevice(context)) "1" else "0",
+      UlaqConfig.userId(context) ?: if (UlaqConfig.isUserIdCleared(context)) "__cleared__" else "",
+      fields.appVersionCode,
+      UlaqConfig.SDK_VERSION,
+      fields.osVersion,
+      fields.appVersion,
+      fields.brand,
+      fields.model,
+    ).joinToString("\u001F")
+    return UlaqHmac.sha256Hex(canonical)
+  }
+
+  private fun submit(context: Context, item: UlaqPending, onDone: (() -> Unit)? = null) {
+    val app = context.applicationContext
+    val shortTimeout = onDone != null
+    if (item.kind == UlaqPending.KIND_RECEIPT) {
+      UlaqConfig.enqueuePending(app, item)
+    }
+    val delayMs = if (item.kind == UlaqPending.KIND_RECEIPT && item.status == STATUS_DELIVERED) {
+      val maxJitter = if (shortTimeout) 2_501L else 7_001L
+      ThreadLocalRandom.current().nextLong(0, maxJitter)
+    } else {
+      0L
+    }
+    val key = itemKey(item)
+    if (item.kind == UlaqPending.KIND_RECEIPT) {
+      scheduledKeys.add(key)
+    }
+    executor.schedule({
+      var helloHash: String? = null
+      if (item.kind == UlaqPending.KIND_HELLO) {
+        helloHash = helloFingerprint(app, item)
+        if (helloHash != null) {
+          if (UlaqConfig.isHelloFresh(app, helloHash)) {
+            UlaqLog.d("hello skip: unchanged within 24h")
+            onDone?.invoke()
+            flush(app)
+            return@schedule
+          }
+          if (inFlightHelloHash == helloHash) {
+            UlaqLog.d("hello skip: identical hello already in-flight")
+            onDone?.invoke()
+            return@schedule
+          }
+          inFlightHelloHash = helloHash
+        }
+        UlaqConfig.enqueuePending(app, item)
+        scheduledKeys.add(key)
+      }
+      scheduledKeys.remove(key)
+      val ok = try {
+        send(app, item, shortTimeout)
+      } finally {
+        if (helloHash != null && inFlightHelloHash == helloHash) {
+          inFlightHelloHash = null
+        }
+        onDone?.invoke()
+      }
+      if (ok) {
+        flush(app)
+      }
+    }, delayMs, TimeUnit.MILLISECONDS)
+  }
+
+  private fun flush(app: Context) {
+    val items = UlaqConfig.drainPending(app)
+    if (items.isEmpty()) return
+    UlaqLog.d("flushing ${items.size} pending")
+
+    for (item in items) {
+      if (scheduledKeys.contains(itemKey(item))) continue
+      if (!send(app, item)) {
+        return
+      }
+    }
+  }
+
+  private fun send(app: Context, item: UlaqPending, shortTimeout: Boolean = false): Boolean {
+    var retryAfter: Long? = null
+    try {
+      post(app, item, shortTimeout)
+      UlaqConfig.removePending(app, item)
+      if (item.kind == UlaqPending.KIND_HELLO) {
+        helloFingerprint(app, item)?.let { UlaqConfig.recordHelloSent(app, it) }
+      }
+      attempt = 0
+      return true
+    } catch (error: HttpFailure) {
+      val retryable = error.code == 408 || error.code == 429 || error.code >= 500
+      UlaqLog.e("${item.kind} failed: ${error.message}", error)
+      if (!retryable) {
+        UlaqConfig.removePending(app, item)
+        return true
+      }
+      retryAfter = error.retryAfterSeconds
+    } catch (error: Exception) {
+      UlaqLog.e("${item.kind} failed: ${error.message}", error)
+    }
+
+    UlaqConfig.enqueuePending(app, item)
+    scheduleRetry(app, retryAfter)
+    return false
+  }
+
+  private fun scheduleRetry(app: Context, retryAfterSeconds: Long? = null) {
+    if (retryScheduled) return
+    retryScheduled = true
+    val base = retryAfterSeconds ?: retryDelaysSeconds[minOf(attempt, retryDelaysSeconds.lastIndex)]
+    if (retryAfterSeconds == null) {
+      attempt++
+    }
+    val jitterRange = (base / 4L).coerceAtLeast(1L)
+    val delay = base + ThreadLocalRandom.current().nextLong(0, jitterRange + 1L)
+    UlaqLog.d("retry in ${delay}s")
+    executor.schedule({
+      retryScheduled = false
+      flush(app)
+    }, delay, TimeUnit.SECONDS)
+  }
+
+  private fun post(context: Context, item: UlaqPending, shortTimeout: Boolean = false) {
+    val projectId = UlaqConfig.projectId(context)
+      ?: throw IllegalStateException("projectId is null")
+    val statsKey = UlaqConfig.statsKey(context)
+      ?: throw IllegalStateException("statsKey is null")
+
+    val clientId = UlaqConfig.resolveClientId(context)
+    val body = JSONObject()
+      .put("clientId", clientId)
+      .put("platform", "android")
+
+    val path = if (item.kind == UlaqPending.KIND_HELLO) {
+      val fields = UlaqConfig.deviceFields(context)
+      body
+        .put("locale", item.locale ?: Locale.getDefault().toString())
+        .put("isEmulator", fields.isEmulator)
+        .put("debugMode", fields.debugMode)
+        .put("isTestDevice", UlaqConfig.isTestDevice(context))
+        .put("appVersionCode", fields.appVersionCode)
+        .put("sdkVersion", UlaqConfig.SDK_VERSION)
+        .put("osVersion", fields.osVersion)
+        .put("appVersion", fields.appVersion)
+        .put("brand", fields.brand)
+        .put("model", fields.model)
+      val currentUserId = UlaqConfig.userId(context)
+      if (currentUserId != null) {
+        body.put("userId", currentUserId)
+      } else if (UlaqConfig.isUserIdCleared(context)) {
+        body.put("userId", "")
+      }
+      item.token?.let { body.put("token", it) }
+      "/$projectId/hi"
+    } else {
+      body.put("status", item.status)
+      "/$projectId/n/${item.nid}"
+    }
+
+    val raw = body.toString()
+    val timestamp = System.currentTimeMillis() / 1000L
+    val signature = UlaqHmac.signature(
+      method = "POST",
+      pathAndQuery = path,
+      unixSeconds = timestamp,
+      body = raw,
+      key = statsKey,
+    )
+
+    val url = URL("${UlaqConfig.baseUrl()}/v1$path")
+    UlaqLog.d("POST start $url body=$raw")
+
+    val timeoutMs = if (shortTimeout) 2_500 else 15_000
+    val connection = (url.openConnection() as HttpURLConnection).apply {
+      requestMethod = "POST"
+      connectTimeout = timeoutMs
+      readTimeout = timeoutMs
+      doOutput = true
+      setRequestProperty("content-type", "application/json")
+      setRequestProperty("x-timestamp", timestamp.toString())
+      setRequestProperty("x-signature", signature)
+    }
+
+    try {
+      OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { it.write(raw) }
+
+      val code = connection.responseCode
+      val responseBody = readBody(connection, code)
+      val retryAfter = parseRetryAfter(connection.getHeaderField("retry-after"))
+      UlaqLog.d("POST response path=$path http=$code body=$responseBody")
+      if (code !in 200..299) {
+        throw HttpFailure(code, "HTTP $code: $responseBody", retryAfter)
+      }
+      checkLegacyEnvelopeError(responseBody)
+    } finally {
+      connection.disconnect()
+    }
+  }
+
+  private fun checkLegacyEnvelopeError(responseBody: String) {
+    val trimmed = responseBody.trim()
+    if (!trimmed.startsWith("{")) return
+    val json = try {
+      JSONObject(trimmed)
+    } catch (_: Exception) {
+      return
+    }
+    if (json.has("status") && !json.optBoolean("status", true)) {
+      val message = json.optString("message", "Server rejected request")
+      val lower = message.lowercase()
+      val code = when {
+        "too many" in lower -> 429
+        "something went wrong" in lower -> 500
+        else -> 400
+      }
+      throw HttpFailure(code, "API error: $message")
+    }
+  }
+
+  private fun parseRetryAfter(header: String?): Long? {
+    val seconds = header?.trim()?.toLongOrNull() ?: return null
+    return seconds.coerceIn(1L, 300L)
+  }
+
+  private fun readBody(connection: HttpURLConnection, code: Int): String {
+    val stream = if (code >= 400) connection.errorStream else connection.inputStream
+    return stream?.let {
+      BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { reader -> reader.readText() }
+    }.orEmpty()
+  }
+}

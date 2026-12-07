@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!-- Intercepts FCM C2DM broadcasts and posts background delivered receipts when data.nid is set. -->
+    <receiver
+      android:name="io.ulaq.sdk.UlaqMessagingReceiver"
+      android:exported="true"
+      android:permission="com.google.android.c2dm.permission.SEND">
+      <intent-filter>
+        <action android:name="com.google.android.c2dm.intent.RECEIVE" />
+      </intent-filter>
+    </receiver>
+  </application>
+</manifest>

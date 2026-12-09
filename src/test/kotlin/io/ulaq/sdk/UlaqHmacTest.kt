@@ -1,6 +1,8 @@
 package io.ulaq.sdk
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UlaqHmacTest {
@@ -14,5 +16,14 @@ class UlaqHmacTest {
       "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
       UlaqHmac.sha256Hex("hello"),
     )
+  }
+
+  @Test
+  fun isFidDistinguishesValidFidsFromLegacyTokensAndGarbage() {
+    assertTrue(UlaqClient.isFid("dK3x9aB2cE4fG5hI6jK7lM"))
+    assertTrue(UlaqClient.isFid("  c0_9-aB2cE4fG5hI6jK7lM  "))
+    assertFalse(UlaqClient.isFid("aK3x9aB2cE4fG5hI6jK7lM"))
+    assertFalse(UlaqClient.isFid("short-random-token-123"))
+    assertFalse(UlaqClient.isFid("dK3x9aB2cE4fG5hI6jK7lM:APA91b" + "x".repeat(120)))
   }
 }

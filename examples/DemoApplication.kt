@@ -19,8 +19,16 @@ class DemoApplication : Application() {
       enableLogs = true,   // Set to BuildConfig.DEBUG in production
     )
 
-    FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
-      UlaqClient.hello(context = applicationContext, token = token)
+    if (UlaqClient.isFidEnabled(applicationContext)) {
+      // Firebase BoM 35+ FID mode (AndroidManifest: firebase_messaging_installation_id_enabled=true)
+      // FID is delivered asynchronously to FirebaseMessagingService.onRegistered(installationId).
+      FirebaseMessaging.getInstance().register()
+    } else {
+      // Legacy FCM registration token flow during Google's migration window.
+      @Suppress("DEPRECATION")
+      FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+        UlaqClient.syncRegistration(context = applicationContext, token = token)
+      }
     }
 
     FirebaseMessaging.getInstance().subscribeToTopic("news")

@@ -1,7 +1,7 @@
 # Ulaq Android SDK
 
 [![CI](https://github.com/ulaqio/ulaq.android/actions/workflows/ci.yml/badge.svg)](https://github.com/ulaqio/ulaq.android/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.0.0-0ea5e9)](https://github.com/ulaqio/ulaq.android/releases)
+[![Version](https://img.shields.io/badge/version-1.1.0-0ea5e9)](https://github.com/ulaqio/ulaq.android/releases)
 [![API](https://img.shields.io/badge/API-24%2B-22c55e)](https://developer.android.com/about/versions/nougat)
 [![License: MIT](https://img.shields.io/badge/license-MIT-zinc)](LICENSE)
 
@@ -16,6 +16,7 @@ Official native Android (Kotlin) SDK for **[Ulaq](https://ulaq.io)** — a self-
 - **Zero Lock-in:** Runs directly on your own Firebase project — Ulaq never replaces FCM.
 - **Automatic Background Delivery Receipts:** Bundled `UlaqMessagingReceiver` intercepts FCM C2DM broadcasts (protected by `com.google.android.c2dm.permission.SEND`) and reports delivered receipts even while the app is killed.
 - **Multi-Device `userId` Fan-out:** Bind an authenticated user with `UlaqClient.identify()` and unlink cleanly on `UlaqClient.logout()`.
+- **FCM FID + Legacy Token Migration Support:** First-class support for Firebase BoM 35+ **Firebase Installation IDs (FIDs)** via `UlaqClient.syncFid()` alongside legacy FCM registration tokens (`onNewToken` / `token`) during Google's migration window.
 - **HMAC-SHA256 Signed Telemetry:** Requests to `stats.ulaq.io` are signed with your telemetry-only `statsKey` — never embed a send API key in client apps.
 - **Native Metadata & Smart Deduplication:** Collects `brand`, `model`, `osVersion`, `appVersion`, `appVersionCode`, `isEmulator`, and `debugMode` natively, with 24-hour `/hi` fingerprint deduplication.
 - **48-Hour Offline Retry Queue:** Network errors, `408`, `429`, and `5xx` responses are persisted to disk and retried with jittered backoff.
@@ -37,8 +38,9 @@ Add `io.ulaq:ulaq-android` alongside Firebase Messaging in your app module's `bu
 
 ```kotlin
 dependencies {
-  implementation("com.google.firebase:firebase-messaging:24.1.0")
-  implementation("io.ulaq:ulaq-android:1.0.0")
+  implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
+  implementation("com.google.firebase:firebase-messaging")
+  implementation("io.ulaq:ulaq-android:1.1.0")
 }
 ```
 
@@ -46,8 +48,9 @@ Or in Groovy (`build.gradle`):
 
 ```groovy
 dependencies {
-  implementation 'com.google.firebase:firebase-messaging:24.1.0'
-  implementation 'io.ulaq:ulaq-android:1.0.0'
+  implementation platform('com.google.firebase:firebase-bom:35.2.0')
+  implementation 'com.google.firebase:firebase-messaging'
+  implementation 'io.ulaq:ulaq-android:1.1.0'
 }
 ```
 
@@ -81,9 +84,14 @@ class MyApplication : Application() {
       enableLogs = BuildConfig.DEBUG,
     )
 
-    // 2. Sync current FCM token with Ulaq
-    FirebaseMessaging.getInstance().token.addOnSuccessListener { fcmToken ->
-      UlaqClient.hello(context = applicationContext, token = fcmToken)
+    // 2. Register with FCM (FID mode if enabled in AndroidManifest.xml, else legacy token)
+    if (UlaqClient.isFidEnabled(applicationContext)) {
+      FirebaseMessaging.getInstance().register()
+    } else {
+      @Suppress("DEPRECATION")
+      FirebaseMessaging.getInstance().token.addOnSuccessListener { fcmToken ->
+        UlaqClient.syncRegistration(context = applicationContext, token = fcmToken)
+      }
     }
 
     // 3. Subscribe to a topic via FCM
@@ -92,7 +100,11 @@ class MyApplication : Application() {
 }
 ```
 
-### 2. Keep FCM Token Synced on Refresh
+### 2. Keep FID / FCM Token Synced in `FirebaseMessagingService`
+
+`io.ulaq:ulaq-android` enables **FID mode by default** via Android manifest merge (`firebase_messaging_installation_id_enabled = true`) — no manual `AndroidManifest.xml` edit is required.
+
+> **Opting out during migration:** If your app needs to stay on legacy FCM tokens temporarily, add `tools:replace="android:value"` with `android:value="false"` for `firebase_messaging_installation_id_enabled` in your app's `AndroidManifest.xml`.
 
 ```kotlin
 package com.example.app
@@ -101,9 +113,16 @@ import com.google.firebase.messaging.FirebaseMessagingService
 import io.ulaq.sdk.UlaqClient
 
 class MyFirebaseMessagingService : FirebaseMessagingService() {
+  // Recommended (Firebase BoM 35+ FID mode)
+  override fun onRegistered(installationId: String) {
+    super.onRegistered(installationId)
+    UlaqClient.syncFid(context = applicationContext, fid = installationId)
+  }
+
+  // Legacy FCM token callback during Google's migration window
   override fun onNewToken(token: String) {
     super.onNewToken(token)
-    UlaqClient.hello(context = applicationContext, token = token)
+    UlaqClient.syncRegistration(context = applicationContext, token = token)
   }
 }
 ```
@@ -163,7 +182,11 @@ See the full sample files in [`examples/`](examples/).
 | Method | Description |
 |---|---|
 | `UlaqClient.init(context, projectId, statsKey, ...)` | Persists credentials, collects native device info, sends `/hi`, returns persistent `clientId`. |
-| `UlaqClient.hello(context, token = ...)` | Syncs updated FCM token or device metadata (24h deduped when unchanged). |
+| `UlaqClient.syncFid(context, fid)` | Syncs a Firebase Installation ID (FID) via `/hi` (24h deduped). |
+| `UlaqClient.syncRegistration(context, fid = ..., token = ...)` | Syncs either a FID or legacy FCM registration token via `/hi`. |
+| `UlaqClient.syncToken(context, token)` *(deprecated)* | Legacy alias for syncing an FCM token (kept for migration compatibility). |
+| `UlaqClient.hello(context, fid = ..., token = ...)` | Syncs updated FID/token or device metadata (24h deduped when unchanged). |
+| `UlaqClient.isFid(value)` / `UlaqClient.isFidEnabled(context)` | Checks FID format / reads `firebase_messaging_installation_id_enabled` from `AndroidManifest.xml`. |
 | `UlaqClient.identify(context, userId)` | Associates this device with `userId` (1..128 chars) and syncs `/hi`. |
 | `UlaqClient.logout(context)` | Clears bound `userId` and syncs `/hi` with `"userId": ""`. |
 | `UlaqClient.receipt(context, nid, status)` | Sends `STATUS_DELIVERED` (`1`) or `STATUS_OPENED` (`2`) receipt. |

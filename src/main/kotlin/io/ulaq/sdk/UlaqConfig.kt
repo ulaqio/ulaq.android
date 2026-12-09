@@ -74,6 +74,7 @@ internal object UlaqConfig {
   const val IS_TEST_DEVICE = "ulaq.is_test_device"
   const val USER_ID = "ulaq.user_id"
   const val USER_ID_CLEARED = "ulaq.user_id_cleared"
+  const val REGISTRATION = "ulaq.registration"
   const val ENABLE_LOGS = "ulaq.enable_logs"
   const val HELLO_HASH = "ulaq.hello_hash"
   const val HELLO_SENT_AT = "ulaq.hello_sent_at"
@@ -139,6 +140,20 @@ internal object UlaqConfig {
 
   fun isUserIdCleared(context: Context): Boolean {
     return prefs(context).getBoolean(USER_ID_CLEARED, false)
+  }
+
+  fun setRegistration(context: Context, value: String) {
+    val clean = value.trim()
+    if (clean.isEmpty()) return
+    prefs(context).edit().putString(REGISTRATION, clean).apply()
+  }
+
+  fun clearRegistration(context: Context) {
+    prefs(context).edit().remove(REGISTRATION).apply()
+  }
+
+  fun registration(context: Context): String? {
+    return prefs(context).getString(REGISTRATION, null)?.trim()?.takeIf { it.isNotEmpty() }
   }
 
   fun setEnableLogs(context: Context, enabled: Boolean) {

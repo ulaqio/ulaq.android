@@ -1,6 +1,8 @@
 package io.ulaq.sdk
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.IOException
@@ -23,6 +25,7 @@ object UlaqClient {
   const val STATUS_OPENED = 2
 
   private val nidPattern = Regex("^[A-Za-z0-9_-]{1,128}$")
+  private val fidPattern = Regex("^[cdef][A-Za-z0-9_-]{21}$")
   private val retryDelaysSeconds = longArrayOf(30, 120, 600, 1800, 3600)
 
   private class HttpFailure(
@@ -60,6 +63,7 @@ object UlaqClient {
     appVersion: String? = null,
     brand: String? = null,
     model: String? = null,
+    fid: String? = null,
   ): String {
     val pid = projectId.trim()
     val key = statsKey.trim()
@@ -87,6 +91,7 @@ object UlaqClient {
       appVersion = appVersion,
       brand = brand,
       model = model,
+      fid = fid,
     )
     return clientId
   }
@@ -141,7 +146,52 @@ object UlaqClient {
   /// True when non-error SDK diagnostic logs are enabled.
   fun isLogsEnabled(context: Context): Boolean = UlaqConfig.isLogsEnabled(context.applicationContext)
 
+  /// True when [value] matches the 22-character Firebase Installation ID (FID) format.
+  fun isFid(value: String): Boolean = fidPattern.matches(value.trim())
+
+  /// True when `firebase_messaging_installation_id_enabled` is `true` in `AndroidManifest.xml`.
+  fun isFidEnabled(context: Context): Boolean {
+    val app = context.applicationContext
+    return try {
+      val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        app.packageManager.getApplicationInfo(
+          app.packageName,
+          PackageManager.ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong()),
+        )
+      } else {
+        @Suppress("DEPRECATION")
+        app.packageManager.getApplicationInfo(app.packageName, PackageManager.GET_META_DATA)
+      }
+      appInfo.metaData?.getBoolean("firebase_messaging_installation_id_enabled", false) ?: false
+    } catch (_: Throwable) {
+      false
+    }
+  }
+
+  /// Syncs a Firebase Installation ID (FID) with Ulaq via `/hi`.
+  fun syncFid(context: Context, fid: String) {
+    hello(context = context, fid = fid)
+  }
+
+  /// Syncs either a Firebase Installation ID (FID) or a legacy FCM registration
+  /// token with Ulaq via `/hi`.
+  fun syncRegistration(context: Context, fid: String? = null, token: String? = null) {
+    hello(context = context, fid = fid, token = token)
+  }
+
+  /// Syncs a legacy FCM registration token with Ulaq via `/hi`.
+  @Deprecated(
+    message = "Use syncFid() or syncRegistration() instead. Kept for legacy FCM token migration compatibility.",
+    replaceWith = ReplaceWith("syncRegistration(context = context, token = token)"),
+  )
+  fun syncToken(context: Context, token: String) {
+    hello(context = context, token = token)
+  }
+
   /// Posts device hello. Missing metadata fields are collected natively from Android OS.
+  ///
+  /// Pass [fid] (recommended for Firebase BoM 35+ FID mode) or legacy [token]
+  /// during Google's migration window.
   fun hello(
     context: Context,
     token: String? = null,
@@ -155,6 +205,7 @@ object UlaqClient {
     appVersion: String? = null,
     brand: String? = null,
     model: String? = null,
+    fid: String? = null,
   ) {
     val app = context.applicationContext
     if (!UlaqConfig.isReady(app)) {
@@ -183,9 +234,15 @@ object UlaqClient {
       ),
     )
 
+    val explicit = fid?.trim()?.takeIf { it.isNotEmpty() }
+      ?: token?.trim()?.takeIf { it.isNotEmpty() }
+    if (explicit != null) {
+      UlaqConfig.setRegistration(app, explicit)
+    }
+    val registration = explicit ?: UlaqConfig.registration(app)
     val item = UlaqPending(
       kind = UlaqPending.KIND_HELLO,
-      token = token?.trim()?.takeIf { it.isNotEmpty() },
+      token = registration,
       locale = locale?.trim()?.takeIf { it.isNotEmpty() },
     )
     submit(app, item)
@@ -394,7 +451,9 @@ object UlaqClient {
       } else if (UlaqConfig.isUserIdCleared(context)) {
         body.put("userId", "")
       }
-      item.token?.let { body.put("token", it) }
+      item.token?.let { reg ->
+        body.put(if (isFid(reg)) "fid" else "token", reg)
+      }
       "/$projectId/hi"
     } else {
       body.put("status", item.status)

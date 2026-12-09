@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0
+
+- Enabled **Firebase Installation ID (FID)** mode by default via Android manifest merge (`firebase_messaging_installation_id_enabled = true`); host apps can opt out with `tools:replace="android:value"`.
+- Added full **Firebase Installation ID (FID)** support alongside legacy FCM registration tokens during Google's migration period.
+- Added `UlaqClient.syncFid()`, `UlaqClient.syncRegistration()`, `UlaqClient.isFid()`, `UlaqClient.isFidEnabled()`, and `fid` parameter on `UlaqClient.init()` / `UlaqClient.hello()`.
+- Marked `UlaqClient.syncToken()` as `@Deprecated` while keeping full compatibility for both legacy FCM tokens and FIDs.
+- `/hi` payload automatically emits `"fid"` for 22-character FIDs and `"token"` for legacy FCM registration tokens.
+
 ## 1.0.0
 
 - Initial standalone release of `io.ulaq:ulaq-android`.

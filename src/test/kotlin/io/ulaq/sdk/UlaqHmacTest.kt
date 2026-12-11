@@ -22,6 +22,8 @@ class UlaqHmacTest {
   fun isFidDistinguishesValidFidsFromLegacyTokensAndGarbage() {
     assertTrue(UlaqClient.isFid("dK3x9aB2cE4fG5hI6jK7lM"))
     assertTrue(UlaqClient.isFid("  c0_9-aB2cE4fG5hI6jK7lM  "))
+    assertTrue(UlaqClient.isFid("cqQdF_tJux8"))
+    assertTrue(UlaqClient.isFid("  A0_9-bC2dE4  "))
     assertFalse(UlaqClient.isFid("aK3x9aB2cE4fG5hI6jK7lM"))
     assertFalse(UlaqClient.isFid("short-random-token-123"))
     assertFalse(UlaqClient.isFid("dK3x9aB2cE4fG5hI6jK7lM:APA91b" + "x".repeat(120)))

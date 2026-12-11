@@ -25,7 +25,7 @@ object UlaqClient {
   const val STATUS_OPENED = 2
 
   private val nidPattern = Regex("^[A-Za-z0-9_-]{1,128}$")
-  private val fidPattern = Regex("^[cdef][A-Za-z0-9_-]{21}$")
+  private val fidPattern = Regex("^(?:[A-Za-z0-9_-]{11}|[cdef][A-Za-z0-9_-]{21})$")
   private val retryDelaysSeconds = longArrayOf(30, 120, 600, 1800, 3600)
 
   private class HttpFailure(
@@ -146,7 +146,8 @@ object UlaqClient {
   /// True when non-error SDK diagnostic logs are enabled.
   fun isLogsEnabled(context: Context): Boolean = UlaqConfig.isLogsEnabled(context.applicationContext)
 
-  /// True when [value] matches the 22-character Firebase Installation ID (FID) format.
+  /// True when [value] matches the 22-character or legacy 11-character
+  /// Firebase Installation ID (FID) format.
   fun isFid(value: String): Boolean = fidPattern.matches(value.trim())
 
   /// True when `firebase_messaging_installation_id_enabled` is `true` in `AndroidManifest.xml`.

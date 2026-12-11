@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.1
+
+- Accepted 11-character legacy Android Firebase Instance IDs (`IidStore` migrations) in `UlaqClient.isFid()` alongside 22-character FIDs so migrated installs emit `"fid"` cleanly on `/hi`.
+
 ## 1.1.0
 
 - Enabled **Firebase Installation ID (FID)** mode by default via Android manifest merge (`firebase_messaging_installation_id_enabled = true`); host apps can opt out with `tools:replace="android:value"`.

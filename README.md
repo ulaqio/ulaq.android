@@ -1,7 +1,7 @@
 # Ulaq Android SDK
 
 [![CI](https://github.com/ulaqio/ulaq.android/actions/workflows/ci.yml/badge.svg)](https://github.com/ulaqio/ulaq.android/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.1.0-0ea5e9)](https://github.com/ulaqio/ulaq.android/releases)
+[![Version](https://img.shields.io/badge/version-1.1.1-0ea5e9)](https://github.com/ulaqio/ulaq.android/releases)
 [![API](https://img.shields.io/badge/API-24%2B-22c55e)](https://developer.android.com/about/versions/nougat)
 [![License: MIT](https://img.shields.io/badge/license-MIT-zinc)](LICENSE)
 
@@ -40,7 +40,7 @@ Add `io.ulaq:ulaq-android` alongside Firebase Messaging in your app module's `bu
 dependencies {
   implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
   implementation("com.google.firebase:firebase-messaging")
-  implementation("io.ulaq:ulaq-android:1.1.0")
+  implementation("io.ulaq:ulaq-android:1.1.1")
 }
 ```
 
@@ -50,7 +50,7 @@ Or in Groovy (`build.gradle`):
 dependencies {
   implementation platform('com.google.firebase:firebase-bom:35.2.0')
   implementation 'com.google.firebase:firebase-messaging'
-  implementation 'io.ulaq:ulaq-android:1.1.0'
+  implementation 'io.ulaq:ulaq-android:1.1.1'
 }
 ```
 

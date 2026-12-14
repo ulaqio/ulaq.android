@@ -28,4 +28,14 @@ class UlaqHmacTest {
     assertFalse(UlaqClient.isFid("short-random-token-123"))
     assertFalse(UlaqClient.isFid("dK3x9aB2cE4fG5hI6jK7lM:APA91b" + "x".repeat(120)))
   }
+
+  @Test
+  fun extractNidFromPayloadJsonHandlesDirectAndNestedData() {
+    assertEquals("haber-1187081", UlaqClient.extractNidFromPayloadJson("""{"nid":"haber-1187081","type":"news"}"""))
+    assertEquals("ilan-87233", UlaqClient.extractNidFromPayloadJson("""{"data":{"nid":" ilan-87233 "}}"""))
+    assertEquals(null, UlaqClient.extractNidFromPayloadJson("""{"type":"news"}"""))
+    assertEquals(null, UlaqClient.extractNidFromPayloadJson("""{"nid":"bad nid!"}"""))
+    assertEquals(null, UlaqClient.extractNidFromPayloadJson("not-json"))
+    assertEquals(null, UlaqClient.extractNidFromPayloadJson(null))
+  }
 }

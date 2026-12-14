@@ -81,7 +81,9 @@ internal object UlaqConfig {
   /// 24-hour TTL for unchanged device hello payloads.
   const val HELLO_TTL_MS = 24L * 60 * 60 * 1000
   const val PENDING_QUEUE = "ulaq.pending_queue"
+  const val SENT_RECEIPTS = "ulaq.sent_receipts"
   const val MAX_PENDING = 200
+  const val MAX_SENT_RECEIPTS = 200
   const val PENDING_MAX_AGE_MS = 48L * 60 * 60 * 1000
   const val DEFAULT_BASE_URL = "https://stats.ulaq.io"
 
@@ -262,6 +264,76 @@ internal object UlaqConfig {
       brand = store.getString(BRAND, null)?.trim()?.takeIf { it.isNotEmpty() } ?: native.brand,
       model = store.getString(MODEL, null)?.trim()?.takeIf { it.isNotEmpty() } ?: native.model,
     )
+  }
+
+  @Synchronized
+  fun isReceiptSent(
+    context: Context,
+    nid: String,
+    status: Int,
+    nowMs: Long = System.currentTimeMillis(),
+  ): Boolean {
+    return readSentReceipts(context, nowMs).containsKey("$nid:$status")
+  }
+
+  @Synchronized
+  fun tryEnqueueReceipt(context: Context, item: UlaqPending): Boolean {
+    if (item.kind != UlaqPending.KIND_RECEIPT) return false
+    val nid = item.nid ?: return false
+    val now = System.currentTimeMillis()
+    val sent = readSentReceipts(context, now)
+    val receiptKey = "$nid:${item.status}"
+    if (sent.containsKey(receiptKey)) {
+      return false
+    }
+    val existing = readPending(context).filter { now - it.at < PENDING_MAX_AGE_MS }
+    if (existing.any { it.sameAs(item) }) {
+      return false
+    }
+    val list = existing.toMutableList()
+    list.add(item)
+    while (list.size > MAX_PENDING) list.removeAt(0)
+    writePending(context, list)
+    UlaqLog.d("enqueued pending ${item.kind} total=${list.size}")
+    return true
+  }
+
+  @Synchronized
+  fun markReceiptSent(
+    context: Context,
+    nid: String,
+    status: Int,
+    nowMs: Long = System.currentTimeMillis(),
+  ) {
+    val sent = readSentReceipts(context, nowMs)
+    sent["$nid:$status"] = nowMs
+    val entries = sent.entries
+      .sortedByDescending { it.value }
+      .take(MAX_SENT_RECEIPTS)
+    val obj = JSONObject()
+    for ((k, ts) in entries) {
+      obj.put(k, ts)
+    }
+    prefs(context).edit().putString(SENT_RECEIPTS, obj.toString()).apply()
+  }
+
+  private fun readSentReceipts(context: Context, nowMs: Long): MutableMap<String, Long> {
+    val raw = prefs(context).getString(SENT_RECEIPTS, null) ?: return mutableMapOf()
+    return try {
+      val obj = JSONObject(raw)
+      val out = mutableMapOf<String, Long>()
+      val keys = obj.keys()
+      while (keys.hasNext()) {
+        val key = keys.next()
+        val ts = obj.optLong(key, 0L)
+        if (ts > 0L && nowMs - ts < PENDING_MAX_AGE_MS) {
+          out[key] = ts
+        }
+      }
+      out
+    } catch (_: Exception) {
+      mutableMapOf()
+    }
   }
 
   @Synchronized

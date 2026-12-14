@@ -7,6 +7,13 @@
       android:name="firebase_messaging_installation_id_enabled"
       android:value="true" />
 
+    <!-- Auto-attaches non-destructive Activity lifecycle open tracking before Activity.onCreate(). -->
+    <provider
+      android:name="io.ulaq.sdk.UlaqInitProvider"
+      android:authorities="${applicationId}.ulaqinitprovider"
+      android:exported="false"
+      android:initOrder="99" />
+
     <!-- Intercepts FCM C2DM broadcasts and posts background delivered receipts when data.nid is set. -->
     <receiver
       android:name="io.ulaq.sdk.UlaqMessagingReceiver"

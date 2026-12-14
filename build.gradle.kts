@@ -39,6 +39,7 @@ kotlin {
 dependencies {
   implementation("com.google.firebase:firebase-messaging:24.1.0")
   testImplementation("junit:junit:4.13.2")
+  testImplementation("org.json:json:20240303")
 }
 
 mavenPublishing {

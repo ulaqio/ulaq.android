@@ -1,8 +1,12 @@
 package io.ulaq.sdk
 
+import android.app.Activity
+import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.IOException
@@ -15,6 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /// Native signed HTTP client for device hello and notification receipts.
 ///
@@ -36,6 +41,7 @@ object UlaqClient {
 
   private val executor = Executors.newSingleThreadScheduledExecutor()
   private val scheduledKeys = ConcurrentHashMap.newKeySet<String>()
+  private val lifecycleAttached = AtomicBoolean(false)
 
   /// Touched only on [executor].
   private var attempt = 0
@@ -70,6 +76,7 @@ object UlaqClient {
     require(pid.isNotEmpty() && key.isNotEmpty()) { "projectId and statsKey required" }
 
     val app = context.applicationContext
+    attachLifecycle(app)
     UlaqConfig.save(app, pid, key)
     UlaqConfig.setTestDevice(app, isTestDevice)
     if (!userId.isNullOrBlank()) {
@@ -255,6 +262,139 @@ object UlaqClient {
     executor.execute { flush(app) }
   }
 
+  /// Attaches process-wide Activity lifecycle callbacks to automatically detect
+  /// notification opens from cold-start and warm-start intents without mutating
+  /// the intent or interfering with Firebase `getInitialMessage()`.
+  fun attachLifecycle(context: Context) {
+    val application = context.applicationContext as? Application ?: return
+    if (!lifecycleAttached.compareAndSet(false, true)) return
+    UlaqConfig.syncLogging(application)
+    application.registerActivityLifecycleCallbacks(
+      object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+          if (savedInstanceState == null) {
+            handleNotificationIntent(activity, activity.intent)
+          }
+        }
+
+        override fun onActivityResumed(activity: Activity) {
+          handleNotificationIntent(activity, activity.intent)
+        }
+
+        override fun onActivityStarted(activity: Activity) {}
+        override fun onActivityPaused(activity: Activity) {}
+        override fun onActivityStopped(activity: Activity) {}
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+        override fun onActivityDestroyed(activity: Activity) {}
+      },
+    )
+    UlaqLog.d("lifecycle open tracker attached")
+  }
+
+  /// Non-destructively inspects [intent] ONLY when it carries genuine
+  /// notification markers (FCM `google.message_id`/`gcm.message_id`/
+  /// `message_id`/`google.sent_time`, local notification `SELECT_NOTIFICATION`
+  /// action, or explicit `ulaq.notification = true` opt-in). Used by automatic
+  /// lifecycle and plugin hooks so unrelated internal app activities carrying
+  /// an extra named `"nid"` never emit false-positive open receipts.
+  fun handleNotificationIntent(context: Context, intent: Intent?): Boolean {
+    if (intent == null) return false
+    if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+      return false
+    }
+    val extras = try {
+      intent.extras
+    } catch (_: Throwable) {
+      null
+    } ?: return false
+
+    val nid = extractNidFromNotificationIntent(intent.action, extras) ?: return false
+    UlaqLog.d("handleNotificationIntent detected opened nid=$nid")
+    receipt(context, nid, STATUS_OPENED)
+    return true
+  }
+
+  /// Non-destructively inspects [intent] for a notification `nid` (direct extra
+  /// or JSON `payload` extra) and posts an opened receipt once per notification.
+  /// Prefer [handleNotificationIntent] for automatic lifecycle hooks; use this
+  /// for explicit manual calls on custom PendingIntents. Never mutates [intent].
+  fun handleIntent(context: Context, intent: Intent?): Boolean {
+    if (intent == null) return false
+    if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+      return false
+    }
+    val extras = try {
+      intent.extras
+    } catch (_: Throwable) {
+      null
+    } ?: return false
+
+    val nid = extractNidFromExtras(extras) ?: return false
+    UlaqLog.d("handleIntent detected opened nid=$nid")
+    receipt(context, nid, STATUS_OPENED)
+    return true
+  }
+
+  /// Extracts a valid `nid` only when the intent carries notification markers.
+  internal fun extractNidFromNotificationIntent(action: String?, extras: Bundle): String? {
+    val isLocalTap = action == "SELECT_NOTIFICATION" ||
+      action == "SELECT_FOREGROUND_NOTIFICATION"
+    val isFcmTap = try {
+      extras.containsKey("google.message_id") ||
+        extras.containsKey("gcm.message_id") ||
+        extras.containsKey("message_id") ||
+        extras.containsKey("google.sent_time")
+    } catch (_: Throwable) {
+      false
+    }
+    val isExplicitUlaq = try {
+      extras.getBoolean("ulaq.notification", false)
+    } catch (_: Throwable) {
+      false
+    }
+    if (!isFcmTap && !isLocalTap && !isExplicitUlaq) {
+      return null
+    }
+    return extractNidFromExtras(extras)
+  }
+
+  /// Extracts a valid `nid` from Android intent extras without modifying them.
+  internal fun extractNidFromExtras(extras: Bundle): String? {
+    val direct = try {
+      extras.getString("nid")?.trim()
+    } catch (_: Throwable) {
+      null
+    }
+    if (!direct.isNullOrEmpty() && nidPattern.matches(direct)) {
+      return direct
+    }
+
+    val payload = try {
+      extras.getString("payload")?.trim()
+    } catch (_: Throwable) {
+      null
+    }
+    return extractNidFromPayloadJson(payload)
+  }
+
+  /// Extracts a valid `nid` from a JSON payload string (e.g. local notifications).
+  internal fun extractNidFromPayloadJson(payload: String?): String? {
+    val clean = payload?.trim().orEmpty()
+    if (clean.isEmpty() || !clean.startsWith("{")) return null
+    return try {
+      val json = JSONObject(clean)
+      val direct = json.optString("nid", "").trim()
+      if (direct.isNotEmpty() && nidPattern.matches(direct)) {
+        direct
+      } else {
+        val nested = json.optJSONObject("data")?.optString("nid", "")?.trim().orEmpty()
+        nested.takeIf { it.isNotEmpty() && nidPattern.matches(it) }
+      }
+    } catch (_: Exception) {
+      null
+    }
+  }
+
   /// Posts one receipt when [nid] is valid. [onDone] always fires once.
   fun receipt(context: Context, nid: String, status: Int, onDone: (() -> Unit)? = null) {
     val trimmed = nid.trim()
@@ -268,14 +408,19 @@ object UlaqClient {
     val item = UlaqPending(UlaqPending.KIND_RECEIPT, nid = trimmed, status = status)
     val app = context.applicationContext
 
-    if (!UlaqConfig.isReady(app)) {
-      UlaqLog.w("receipt queued: config not ready nid=$trimmed")
-      UlaqConfig.enqueuePending(app, item)
+    if (!UlaqConfig.tryEnqueueReceipt(app, item)) {
+      UlaqLog.d("receipt skip: duplicate nid=$trimmed status=$status")
       onDone?.invoke()
       return
     }
 
-    submit(app, item, onDone)
+    if (!UlaqConfig.isReady(app)) {
+      UlaqLog.w("receipt queued: config not ready nid=$trimmed")
+      onDone?.invoke()
+      return
+    }
+
+    submit(app, item, onDone, alreadyEnqueued = true)
   }
 
   /// Delivered receipt from FCM data map when `nid` is set.
@@ -314,10 +459,15 @@ object UlaqClient {
     return UlaqHmac.sha256Hex(canonical)
   }
 
-  private fun submit(context: Context, item: UlaqPending, onDone: (() -> Unit)? = null) {
+  private fun submit(
+    context: Context,
+    item: UlaqPending,
+    onDone: (() -> Unit)? = null,
+    alreadyEnqueued: Boolean = false,
+  ) {
     val app = context.applicationContext
     val shortTimeout = onDone != null
-    if (item.kind == UlaqPending.KIND_RECEIPT) {
+    if (item.kind == UlaqPending.KIND_RECEIPT && !alreadyEnqueued) {
       UlaqConfig.enqueuePending(app, item)
     }
     val delayMs = if (item.kind == UlaqPending.KIND_RECEIPT && item.status == STATUS_DELIVERED) {
@@ -380,12 +530,21 @@ object UlaqClient {
   }
 
   private fun send(app: Context, item: UlaqPending, shortTimeout: Boolean = false): Boolean {
+    if (item.kind == UlaqPending.KIND_RECEIPT &&
+      item.nid != null &&
+      UlaqConfig.isReceiptSent(app, item.nid, item.status)
+    ) {
+      UlaqConfig.removePending(app, item)
+      return true
+    }
     var retryAfter: Long? = null
     try {
       post(app, item, shortTimeout)
       UlaqConfig.removePending(app, item)
       if (item.kind == UlaqPending.KIND_HELLO) {
         helloFingerprint(app, item)?.let { UlaqConfig.recordHelloSent(app, it) }
+      } else if (item.kind == UlaqPending.KIND_RECEIPT && item.nid != null) {
+        UlaqConfig.markReceiptSent(app, item.nid, item.status)
       }
       attempt = 0
       return true
@@ -394,6 +553,9 @@ object UlaqClient {
       UlaqLog.e("${item.kind} failed: ${error.message}", error)
       if (!retryable) {
         UlaqConfig.removePending(app, item)
+        if (item.kind == UlaqPending.KIND_RECEIPT && item.nid != null) {
+          UlaqConfig.markReceiptSent(app, item.nid, item.status)
+        }
         return true
       }
       retryAfter = error.retryAfterSeconds

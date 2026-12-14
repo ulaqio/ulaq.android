@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0
+
+- Added zero-boilerplate automatic notification open tracking via `UlaqInitProvider` (`ContentProvider`) + `ActivityLifecycleCallbacks` (`UlaqClient.attachLifecycle`), non-destructively inspecting notification launch intents without mutating extras or consuming `getInitialMessage()`.
+- Added `UlaqClient.handleNotificationIntent()` (strict notification marker guard for FCM, local notification `SELECT_NOTIFICATION`/`SELECT_FOREGROUND_NOTIFICATION`, and `ulaq.notification=true`) and `UlaqClient.handleIntent()` (explicit custom PendingIntent helper), including JSON `payload` `nid` extraction.
+- Added 48-hour persistent client-side receipt deduplication (`ulaq.sent_receipts`) preventing duplicate `delivered`/`opened` sends across automatic lifecycle hooks, `UlaqMessagingReceiver`, and host callbacks.
+
 ## 1.1.1
 
 - Accepted 11-character legacy Android Firebase Instance IDs (`IidStore` migrations) in `UlaqClient.isFid()` alongside 22-character FIDs so migrated installs emit `"fid"` cleanly on `/hi`.

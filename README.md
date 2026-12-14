@@ -1,7 +1,7 @@
 # Ulaq Android SDK
 
 [![CI](https://github.com/ulaqio/ulaq.android/actions/workflows/ci.yml/badge.svg)](https://github.com/ulaqio/ulaq.android/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.1.1-0ea5e9)](https://github.com/ulaqio/ulaq.android/releases)
+[![Version](https://img.shields.io/badge/version-1.2.0-0ea5e9)](https://github.com/ulaqio/ulaq.android/releases)
 [![API](https://img.shields.io/badge/API-24%2B-22c55e)](https://developer.android.com/about/versions/nougat)
 [![License: MIT](https://img.shields.io/badge/license-MIT-zinc)](LICENSE)
 
@@ -40,7 +40,7 @@ Add `io.ulaq:ulaq-android` alongside Firebase Messaging in your app module's `bu
 dependencies {
   implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
   implementation("com.google.firebase:firebase-messaging")
-  implementation("io.ulaq:ulaq-android:1.1.1")
+  implementation("io.ulaq:ulaq-android:1.2.0")
 }
 ```
 
@@ -50,7 +50,7 @@ Or in Groovy (`build.gradle`):
 dependencies {
   implementation platform('com.google.firebase:firebase-bom:35.2.0')
   implementation 'com.google.firebase:firebase-messaging'
-  implementation 'io.ulaq:ulaq-android:1.1.1'
+  implementation 'io.ulaq:ulaq-android:1.2.0'
 }
 ```
 
@@ -189,7 +189,9 @@ See the full sample files in [`examples/`](examples/).
 | `UlaqClient.isFid(value)` / `UlaqClient.isFidEnabled(context)` | Checks FID format / reads `firebase_messaging_installation_id_enabled` from `AndroidManifest.xml`. |
 | `UlaqClient.identify(context, userId)` | Associates this device with `userId` (1..128 chars) and syncs `/hi`. |
 | `UlaqClient.logout(context)` | Clears bound `userId` and syncs `/hi` with `"userId": ""`. |
-| `UlaqClient.receipt(context, nid, status)` | Sends `STATUS_DELIVERED` (`1`) or `STATUS_OPENED` (`2`) receipt. |
+| `UlaqClient.receipt(context, nid, status)` | Sends `STATUS_DELIVERED` (`1`) or `STATUS_OPENED` (`2`) receipt (48h deduped). |
+| `UlaqClient.handleNotificationIntent(context, intent)` | Non-destructively reports `STATUS_OPENED` for notification intents (called automatically via `UlaqInitProvider` / lifecycle hooks). |
+| `UlaqClient.handleIntent(context, intent)` | Explicitly reports `STATUS_OPENED` from a custom `PendingIntent` carrying `nid` or JSON `payload`. |
 | `UlaqClient.setTestDevice(context, enabled)` | Toggles QA test-device grouping in Ulaq Console and syncs `/hi`. |
 | `UlaqClient.getClientId(context)` | Returns the stable lowercase UUIDv4 install ID. |
 | `UlaqClient.getUserId(context)` | Returns the currently bound `userId`, or `null`. |

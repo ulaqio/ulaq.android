@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import com.google.firebase.messaging.RemoteMessage
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.IOException
@@ -29,8 +30,13 @@ object UlaqClient {
   const val STATUS_DELIVERED = 1
   const val STATUS_OPENED = 2
 
-  private val nidPattern = Regex("^[A-Za-z0-9_-]{1,128}$")
+  private val nidPattern = Regex("^[A-Za-z0-9._:-]{1,128}$")
   private val fidPattern = Regex("^(?:[A-Za-z0-9_-]{11}|[cdef][A-Za-z0-9_-]{21})$")
+
+  internal fun isValidNid(value: String): Boolean {
+    val clean = value.trim()
+    return clean != "." && clean != ".." && nidPattern.matches(clean)
+  }
   private val retryDelaysSeconds = longArrayOf(30, 120, 600, 1800, 3600)
 
   private class HttpFailure(
@@ -42,6 +48,12 @@ object UlaqClient {
   private val executor = Executors.newSingleThreadScheduledExecutor()
   private val scheduledKeys = ConcurrentHashMap.newKeySet<String>()
   private val lifecycleAttached = AtomicBoolean(false)
+
+  /// Optional per-message foreground display filter for native Android hosts.
+  /// Return `false` to suppress Ulaq's built-in foreground notification for a
+  /// specific [RemoteMessage] (e.g. when its target screen is already open).
+  @Volatile
+  var foregroundNotificationFilter: ((RemoteMessage) -> Boolean)? = null
 
   /// Touched only on [executor].
   private var attempt = 0
@@ -70,6 +82,8 @@ object UlaqClient {
     brand: String? = null,
     model: String? = null,
     fid: String? = null,
+    showForegroundNotifications: Boolean? = null,
+    foregroundOptions: UlaqForegroundOptions? = null,
   ): String {
     val pid = projectId.trim()
     val key = statsKey.trim()
@@ -83,6 +97,11 @@ object UlaqClient {
       UlaqConfig.setUserId(app, userId)
     }
     UlaqConfig.setEnableLogs(app, enableLogs)
+    if (foregroundOptions != null) {
+      UlaqConfig.setForegroundOptions(app, foregroundOptions)
+    } else if (showForegroundNotifications != null) {
+      UlaqConfig.setShowForegroundNotifications(app, showForegroundNotifications)
+    }
     val clientId = UlaqConfig.resolveClientId(app)
     UlaqLog.d("init saved projectId=$pid clientId=$clientId isTestDevice=$isTestDevice")
     hello(
@@ -152,6 +171,35 @@ object UlaqClient {
 
   /// True when non-error SDK diagnostic logs are enabled.
   fun isLogsEnabled(context: Context): Boolean = UlaqConfig.isLogsEnabled(context.applicationContext)
+
+  /// Enables or disables Ulaq's built-in foreground notification display on
+  /// Android (default: `true`). Disable when the host app renders foreground
+  /// notifications itself.
+  fun setShowForegroundNotifications(context: Context, enabled: Boolean) {
+    UlaqConfig.setShowForegroundNotifications(context.applicationContext, enabled)
+  }
+
+  /// True when Ulaq automatically displays incoming notification pushes while
+  /// the app is in the foreground (default: `true`).
+  fun isShowForegroundNotifications(context: Context): Boolean =
+    UlaqConfig.showForegroundNotifications(context.applicationContext)
+
+  /// Configures granular foreground notification options (enable/disable,
+  /// sound, custom notification channel, and small icon resource).
+  fun setForegroundOptions(context: Context, options: UlaqForegroundOptions) {
+    UlaqConfig.setForegroundOptions(context.applicationContext, options)
+  }
+
+  /// Returns the currently persisted [UlaqForegroundOptions].
+  fun getForegroundOptions(context: Context): UlaqForegroundOptions =
+    UlaqConfig.foregroundOptions(context.applicationContext)
+
+  /// Cancels an active notification from the Android tray by [tag] and/or [nid].
+  fun cancelNotification(
+    context: Context,
+    tag: String? = null,
+    nid: String? = null,
+  ): Boolean = UlaqNotifications.cancel(context.applicationContext, tag = tag, nid = nid)
 
   /// True when [value] matches the 22-character or legacy 11-character
   /// Firebase Installation ID (FID) format.
@@ -365,7 +413,7 @@ object UlaqClient {
     } catch (_: Throwable) {
       null
     }
-    if (!direct.isNullOrEmpty() && nidPattern.matches(direct)) {
+    if (!direct.isNullOrEmpty() && isValidNid(direct)) {
       return direct
     }
 
@@ -384,11 +432,11 @@ object UlaqClient {
     return try {
       val json = JSONObject(clean)
       val direct = json.optString("nid", "").trim()
-      if (direct.isNotEmpty() && nidPattern.matches(direct)) {
+      if (direct.isNotEmpty() && isValidNid(direct)) {
         direct
       } else {
         val nested = json.optJSONObject("data")?.optString("nid", "")?.trim().orEmpty()
-        nested.takeIf { it.isNotEmpty() && nidPattern.matches(it) }
+        nested.takeIf { it.isNotEmpty() && isValidNid(it) }
       }
     } catch (_: Exception) {
       null
@@ -399,7 +447,7 @@ object UlaqClient {
   fun receipt(context: Context, nid: String, status: Int, onDone: (() -> Unit)? = null) {
     val trimmed = nid.trim()
 
-    if (!nidPattern.matches(trimmed) || (status != STATUS_DELIVERED && status != STATUS_OPENED)) {
+    if (!isValidNid(trimmed) || (status != STATUS_DELIVERED && status != STATUS_OPENED)) {
       UlaqLog.w("receipt skip: nid='$trimmed' status=$status")
       onDone?.invoke()
       return

@@ -5,8 +5,13 @@ import android.content.Context
 import android.content.Intent
 import com.google.firebase.messaging.RemoteMessage
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
-/// Native FCM receive hook. Posts delivered when `data.nid` is set.
+/// Native FCM receive hook:
+/// 1. Silently cancels delivered tray notifications on `ulaq_action = "cancel"`.
+/// 2. Optionally displays incoming notification pushes while the app is in the
+///    foreground (matching FCM background presentation, default enabled).
+/// 3. Posts delivered receipts when `data.nid` is set.
 class UlaqMessagingReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     UlaqConfig.syncLogging(context)
@@ -18,35 +23,72 @@ class UlaqMessagingReceiver : BroadcastReceiver() {
       return
     }
 
-    val data = try {
-      RemoteMessage(extras).data
+    // Ignore Firebase Analytics notification dismiss/event wrapped intents.
+    @Suppress("DEPRECATION")
+    if (intent.getParcelableExtra<Intent>("wrapped_intent") != null) {
+      UlaqLog.d("receiver skip: wrapped_intent event")
+      return
+    }
+
+    val messageType = intent.getStringExtra("message_type")
+    if (messageType != null && messageType != "gcm") {
+      UlaqLog.d("receiver skip: message_type=$messageType")
+      return
+    }
+
+    val remoteMessage = try {
+      RemoteMessage(extras)
     } catch (error: Exception) {
       UlaqLog.e("receiver parse failed: ${error.message}", error)
       return
     }
 
-    UlaqLog.d("receiver dataKeys=${data.keys} nid=${data["nid"]} ready=${UlaqConfig.isReady(context)}")
+    val data = remoteMessage.data
 
-    if (data.isEmpty()) {
-      UlaqLog.w("receiver skip: data empty")
+    // Handle Ulaq silent recall command without emitting a delivered receipt.
+    if (UlaqNotifications.isCancelAction(data)) {
+      val (tag, cancelNid) = UlaqNotifications.parseCancelTarget(data)
+      UlaqNotifications.cancel(context, tag = tag, nid = cancelNid)
       return
     }
 
-    // Keep the process alive until the POST completes, ensuring finish() fires exactly once.
-    val pending = goAsync()
+    val shouldShowForeground =
+      remoteMessage.notification != null &&
+        UlaqConfig.showForegroundNotifications(context) &&
+        UlaqNotifications.isAppForeground(context)
+    val hasNid = !data["nid"].isNullOrBlank()
+
+    UlaqLog.d(
+      "receiver dataKeys=${data.keys} nid=${data["nid"]} " +
+        "foregroundDisplay=$shouldShowForeground ready=${UlaqConfig.isReady(context)}",
+    )
+
+    if (!hasNid && !shouldShowForeground) {
+      return
+    }
+
+    val taskCount = (if (hasNid) 1 else 0) + (if (shouldShowForeground) 1 else 0)
+    val remaining = AtomicInteger(taskCount)
     val finished = AtomicBoolean(false)
-    val finishOnce = {
-      if (finished.compareAndSet(false, true)) {
+    val pending = goAsync()
+    val completeTask = {
+      if (remaining.decrementAndGet() <= 0 && finished.compareAndSet(false, true)) {
         UlaqLog.d("receiver goAsync finished")
         pending.finish()
       }
     }
 
-    try {
-      UlaqClient.receiptFromData(context, data, UlaqClient.STATUS_DELIVERED, finishOnce)
-    } catch (error: Exception) {
-      UlaqLog.e("receiver dispatch failed: ${error.message}", error)
-      finishOnce()
+    if (shouldShowForeground) {
+      UlaqNotifications.showForegroundAsync(context, remoteMessage, completeTask)
+    }
+
+    if (hasNid) {
+      try {
+        UlaqClient.receiptFromData(context, data, UlaqClient.STATUS_DELIVERED, completeTask)
+      } catch (error: Exception) {
+        UlaqLog.e("receiver dispatch failed: ${error.message}", error)
+        completeTask()
+      }
     }
   }
 }

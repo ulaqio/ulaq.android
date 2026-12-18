@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0
+
+- Added silent notification recall support (`ulaq_action=cancel`, `UlaqNotifications.cancelNotification`, `UlaqClient.cancelNotification`) with automatic handling in `UlaqMessagingReceiver`.
+- Added built-in foreground notification display (`UlaqNotifications`, `UlaqClient.showForegroundNotification`, `UlaqClient.setShowForegroundNotifications`) with granular `UlaqForegroundOptions` (`enabled`, `sound`, `channelId`, `channelName`, `smallIconResId`).
+- Hardened notification image downloads (HTTPS-only, max 3 redirects, bounded memory downscaling) and filtered reserved intent extra namespaces (`ulaq.`, `android.`, `com.android.`, `google.`, `gcm.`).
+- Aligned `nid` validation (`^[A-Za-z0-9._:-]{1,128}$`, rejecting `.` and `..`) across all SDKs and backend endpoints.
+
 ## 1.2.0
 
 - Added zero-boilerplate automatic notification open tracking via `UlaqInitProvider` (`ContentProvider`) + `ActivityLifecycleCallbacks` (`UlaqClient.attachLifecycle`), non-destructively inspecting notification launch intents without mutating extras or consuming `getInitialMessage()`.

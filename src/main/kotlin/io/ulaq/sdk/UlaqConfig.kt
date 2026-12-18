@@ -76,6 +76,11 @@ internal object UlaqConfig {
   const val USER_ID_CLEARED = "ulaq.user_id_cleared"
   const val REGISTRATION = "ulaq.registration"
   const val ENABLE_LOGS = "ulaq.enable_logs"
+  const val SHOW_FOREGROUND_NOTIFICATIONS = "ulaq.show_foreground_notifications"
+  const val FOREGROUND_SOUND = "ulaq.foreground_sound"
+  const val FOREGROUND_CHANNEL_ID = "ulaq.foreground_channel_id"
+  const val FOREGROUND_CHANNEL_NAME = "ulaq.foreground_channel_name"
+  const val FOREGROUND_SMALL_ICON = "ulaq.foreground_small_icon"
   const val HELLO_HASH = "ulaq.hello_hash"
   const val HELLO_SENT_AT = "ulaq.hello_sent_at"
   /// 24-hour TTL for unchanged device hello payloads.
@@ -169,6 +174,51 @@ internal object UlaqConfig {
 
   fun isLogsEnabled(context: Context): Boolean {
     return prefs(context).getBoolean(ENABLE_LOGS, false)
+  }
+
+  fun setShowForegroundNotifications(context: Context, enabled: Boolean) {
+    prefs(context).edit().putBoolean(SHOW_FOREGROUND_NOTIFICATIONS, enabled).apply()
+  }
+
+  fun showForegroundNotifications(context: Context): Boolean {
+    return prefs(context).getBoolean(SHOW_FOREGROUND_NOTIFICATIONS, true)
+  }
+
+  fun setForegroundOptions(context: Context, options: UlaqForegroundOptions) {
+    val editor = prefs(context).edit()
+      .putBoolean(SHOW_FOREGROUND_NOTIFICATIONS, options.enabled)
+      .putBoolean(FOREGROUND_SOUND, options.sound)
+    val channelId = options.channelId?.trim()?.takeIf { it.isNotEmpty() }
+    if (channelId != null) {
+      editor.putString(FOREGROUND_CHANNEL_ID, channelId)
+    } else {
+      editor.remove(FOREGROUND_CHANNEL_ID)
+    }
+    val channelName = options.channelName?.trim()?.takeIf { it.isNotEmpty() }
+    if (channelName != null) {
+      editor.putString(FOREGROUND_CHANNEL_NAME, channelName)
+    } else {
+      editor.remove(FOREGROUND_CHANNEL_NAME)
+    }
+    val iconRes = options.smallIconResId?.takeIf { it != 0 }
+    if (iconRes != null) {
+      editor.putInt(FOREGROUND_SMALL_ICON, iconRes)
+    } else {
+      editor.remove(FOREGROUND_SMALL_ICON)
+    }
+    editor.apply()
+  }
+
+  fun foregroundOptions(context: Context): UlaqForegroundOptions {
+    val store = prefs(context)
+    val icon = store.getInt(FOREGROUND_SMALL_ICON, 0)
+    return UlaqForegroundOptions(
+      enabled = store.getBoolean(SHOW_FOREGROUND_NOTIFICATIONS, true),
+      sound = store.getBoolean(FOREGROUND_SOUND, true),
+      channelId = store.getString(FOREGROUND_CHANNEL_ID, null)?.trim()?.takeIf { it.isNotEmpty() },
+      channelName = store.getString(FOREGROUND_CHANNEL_NAME, null)?.trim()?.takeIf { it.isNotEmpty() },
+      smallIconResId = if (icon != 0) icon else null,
+    )
   }
 
   /// Collects device and host-app metadata directly from Android OS APIs.
